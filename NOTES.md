@@ -1,6 +1,6 @@
 # Notes
 
-Team: TODO: your name(s)
+Team: TMNT, Assem Amangeldi (solo)
 
 **How to run my image:** take the full SHA of the last commit on `main` and start the three nodes with it:
 
