@@ -24,6 +24,10 @@ def is_before(x, y):
     return x != y and all(count <= y.get(node, 0) for node, count in x.items())
 
 
+def is_clock(x):
+    return isinstance(x, dict) and all(type(count) is int and count >= 0 for count in x.values())
+
+
 class Links:
     """Reliable FIFO channel to every peer: nothing is lost, doubled or reordered."""
 
@@ -243,7 +247,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def put(self, body):
         if self.path.startswith("/kv/"):
-            store.write(unquote(self.path[4:]), body["value"], body.get("context") or {})
+            context = body.get("context") or {}
+            if not is_clock(context):               # it would break the comparison with every other version
+                return 400, {"error": "context must be a vector clock"}
+            store.write(unquote(self.path[4:]), body["value"], context)
             return 200, {}
         return 404, {"error": "not found"}
 
