@@ -1,4 +1,4 @@
-"""One node of the cluster: causal chat.
+"""One node of the cluster: causal chat and replicated store.
 
 Threads and pushing. Every peer has a FIFO queue and one sender thread, which repeats the first message in
 the queue until the peer confirms it. All state is protected by one lock.
@@ -10,11 +10,17 @@ import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 NODE_ID = os.environ["NODE_ID"]                                             # e.g. "node-a"
 PEERS = {p.split(":")[0]: p for p in os.environ["PEERS"].split(",")}        # {"node-b": "node-b:8000", ...}
 SEND_TIMEOUT = 1        # a cut connection hangs, so give up after 1 second ...
 RETRY_DELAY = 0.2       # ... and try again
+
+
+def is_before(x, y):
+    """Vector clock x happened before y."""
+    return x != y and all(count <= y.get(node, 0) for node, count in x.items())
 
 
 class Links:
@@ -99,8 +105,29 @@ class Chat:
         return all(self.shown.get(node, 0) >= count for node, count in message["seen"].items())
 
 
+class Store:
+    """Part 4: every key has a list of versions that are concurrent with each other."""
+
+    def __init__(self):
+        self.versions = {}      # key -> [{"value": ..., "vc": ...}]
+        self.counters = {}      # key -> highest own counter used for this key
+
+    def write(self, key, value, context):
+        counter = max(self.counters.get(key, 0), context.get(NODE_ID, 0)) + 1
+        self.counters[key] = counter
+        version = {"value": value, "vc": {**context, NODE_ID: counter}}
+        self.add(key, version)
+        links.broadcast("write", {"key": key, "version": version})
+
+    def add(self, key, new):
+        old = self.versions.get(key, [])
+        if any(new["vc"] == v["vc"] or is_before(new["vc"], v["vc"]) for v in old):
+            return                                  # we already have this version or a newer one
+        self.versions[key] = [v for v in old if not is_before(v["vc"], new["vc"])] + [new]
+
+
 lock = threading.Lock()
-links, chat = Links(), Chat()
+links, chat, store = Links(), Chat(), Store()
 
 
 def receive(message):
@@ -110,6 +137,8 @@ def receive(message):
         return
     if kind == "chat":
         chat.receive(data)
+    elif kind == "write":
+        store.add(data["key"], data["version"])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -140,11 +169,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_request_with(self.post)
 
+    def do_PUT(self):
+        self.handle_request_with(self.put)
+
     def get(self, _):
         if self.path == "/health":
             return 200, {"node": NODE_ID}
         if self.path == "/log":
             return 200, {"messages": chat.log}
+        if self.path.startswith("/kv/"):
+            return 200, {"versions": store.versions.get(unquote(self.path[4:]), [])}
         return 404, {"error": "not found"}
 
     def post(self, body):
@@ -153,6 +187,12 @@ class Handler(BaseHTTPRequestHandler):
             return 200, {}
         if self.path == "/say":
             chat.say(body["text"])
+            return 200, {}
+        return 404, {"error": "not found"}
+
+    def put(self, body):
+        if self.path.startswith("/kv/"):
+            store.write(unquote(self.path[4:]), body["value"], body.get("context") or {})
             return 200, {}
         return 404, {"error": "not found"}
 
