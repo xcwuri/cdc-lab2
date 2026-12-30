@@ -1,4 +1,4 @@
-"""One node of the cluster: chat with Lamport clocks.
+"""One node of the cluster: chat with vector clocks.
 
 Threads and pushing. Every peer has a FIFO queue and one sender thread, which repeats the first message in
 the queue until the peer confirms it. All state is protected by one lock.
@@ -61,20 +61,29 @@ class Links:
 
 
 class Chat:
-    """Part 1: Lamport clock."""
+    """Parts 1-2: Lamport clock and vector clock."""
 
     def __init__(self):
         self.lamport = 0
+        self.vc = {}
         self.log = []
+
+    def tick(self):
+        self.vc[NODE_ID] = self.vc.get(NODE_ID, 0) + 1
 
     def say(self, text):
         self.lamport += 1
-        message = {"text": text, "from": NODE_ID, "lamport": self.lamport}
+        self.tick()
+        message = {"text": text, "from": NODE_ID, "lamport": self.lamport,
+                   "vc": dict(self.vc)}
         self.log.append(message)
         links.broadcast("chat", message)
 
     def receive(self, message):
         self.lamport = max(self.lamport, message["lamport"]) + 1
+        for node, count in message["vc"].items():
+            self.vc[node] = max(self.vc.get(node, 0), count)
+        self.tick()
         self.log.append(message)
 
 
