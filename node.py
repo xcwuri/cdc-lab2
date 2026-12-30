@@ -1,4 +1,4 @@
-"""One node of the cluster: chat with vector clocks.
+"""One node of the cluster: causal chat.
 
 Threads and pushing. Every peer has a FIFO queue and one sender thread, which repeats the first message in
 the queue until the peer confirms it. All state is protected by one lock.
@@ -61,30 +61,42 @@ class Links:
 
 
 class Chat:
-    """Parts 1-2: Lamport clock and vector clock."""
+    """Parts 1-3: Lamport clock, vector clock and causal order."""
 
     def __init__(self):
         self.lamport = 0
         self.vc = {}
         self.log = []
+        self.shown = {}         # node -> how many of its messages are in our log
+        self.waiting = []       # messages that arrived before something they depend on
 
     def tick(self):
         self.vc[NODE_ID] = self.vc.get(NODE_ID, 0) + 1
+
+    def show(self, message):
+        self.log.append(message)
+        self.shown[message["from"]] = self.shown.get(message["from"], 0) + 1
 
     def say(self, text):
         self.lamport += 1
         self.tick()
         message = {"text": text, "from": NODE_ID, "lamport": self.lamport,
-                   "vc": dict(self.vc)}
-        self.log.append(message)
+                   "vc": dict(self.vc), "seen": dict(self.shown)}
+        self.show(message)
         links.broadcast("chat", message)
 
     def receive(self, message):
-        self.lamport = max(self.lamport, message["lamport"]) + 1
-        for node, count in message["vc"].items():
-            self.vc[node] = max(self.vc.get(node, 0), count)
-        self.tick()
-        self.log.append(message)
+        self.waiting.append(message)
+        while ready := next((m for m in self.waiting if self.is_ready(m)), None):
+            self.waiting.remove(ready)
+            self.lamport = max(self.lamport, ready["lamport"]) + 1
+            for node, count in ready["vc"].items():
+                self.vc[node] = max(self.vc.get(node, 0), count)
+            self.tick()
+            self.show(ready)
+
+    def is_ready(self, message):
+        return all(self.shown.get(node, 0) >= count for node, count in message["seen"].items())
 
 
 lock = threading.Lock()
